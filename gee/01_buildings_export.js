@@ -1,42 +1,41 @@
-// NFPRC: Google Open Buildings 2.5D Temporal, India, 2016 to 2023 (part 1)
-// This is the script as it was run in December 2026. Two exports:
-//   A. Small areas (8 metro boxes, 10 city boxes, 120 sample boxes, 65 city cores and zones):
-//      built area, buildings, built volume, tall built area, coverage, every year, at 10 m.
-//   B. All 641 Census 2011 districts: building counts every year, at 100 m.
-// Paste into https://code.earthengine.google.com, set ASSET, press Run, then RUN each task.
+// Google Open Buildings 2.5D Temporal: building growth for your own areas, 2016 to 2023
 //
-// Notes from the run
-//   - Built area for every district at 10 m costs about 120 EECU-hours per year, beyond the
-//     150-hour Community tier, so district built area was not exported. Built area for
-//     India comes from the 120-box sample instead.
-//   - A 4 m run of the small areas was started and cancelled to save quota. 10 m gives built
-//     area about 5% below a 5 m grid, with the same growth rates.
-//   - A 30 m grid was tried and dropped: it shifts built-area growth too much.
-//   - Building counts do not depend on the grid: 100 m matched 10 m to within 0.5% on the
-//     small areas, so districts use 100 m.
+// Two exports to Google Drive:
+//   A. Counts:  building count and data coverage for every area, every year (100 m grid).
+//               Counts do not depend on the grid, so this is cheap even for thousands of areas.
+//   B. Detail:  built area, building count, built volume (for mean height), tall built area,
+//               coverage, and new and lost built area 2016-2023 (10 m grid).
+//               Built area does depend on the grid, and this is the expensive part, so point
+//               DETAIL_ASSET at a smaller set of areas if you have a large region.
 //
-// Console checks before exporting: every year has tiles above zero, the image properties
-// include inference_time_epoch_s, and 'Regions by kind' shows 641 districts.
+// Your areas: a FeatureCollection asset with an id column and, if you want group totals, a group
+// column. python/make_regions.py builds one from a CSV of points or from your own polygons.
+//
+// Paste into https://code.earthengine.google.com, edit the settings, press Run, check the Console,
+// then press RUN on each task in the Tasks tab.
 
-// ---------- edit this line only ----------
-var ASSET = 'projects/YOUR-PROJECT-ID/assets/nfprc_regions';
-// -----------------------------------------
-
-var FOLDER  = 'NFPRC_OpenBuildings';
-var YEARS   = [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023];
-var SCALE_S = 10;    // metres, small areas
-var SCALE_C = 100;   // metres, district building counts
-var PRES    = 0.5;   // a cell counts as built when building presence is at least 0.5
-var TALL_M  = 9;     // "tall" = built cell with height of at least 9 m (about three floors)
+// ---------------- settings ----------------
+var ASSET        = 'projects/YOUR-PROJECT-ID/assets/my_regions';   // all areas
+var DETAIL_ASSET = ASSET;           // areas for the 10 m detail export (can be a smaller asset)
+var ID_FIELDS    = ['id', 'group']; // columns copied from your areas into the CSVs
+var FOLDER       = 'OpenBuildings_exports';
+var YEARS        = [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023];
+var SCALE_DETAIL = 10;    // metres; 4 to 5 m is closest to the data, 10 m is about 5% lower on built area
+var SCALE_COUNT  = 100;   // metres; building counts match 10 m to within about 0.5%
+var PRES         = 0.5;   // a cell counts as built when building presence is at least this
+var TALL_M       = 9;     // "tall" = built cell with height of at least this many metres
+// -------------------------------------------
 
 var regions = ee.FeatureCollection(ASSET);
+var detailRegions = ee.FeatureCollection(DETAIL_ASSET);
 var col = ee.ImageCollection('GOOGLE/Research/open-buildings-temporal/v1');
 
 // Native pixel size, used to turn fractional counts into building numbers
 var nat = col.first().select('building_fractional_count').projection().nominalScale();
 print('Native pixel size (m):', nat);
 print('Image properties (check inference_time_epoch_s is listed):', col.first().propertyNames());
-print('Regions by kind:', regions.aggregate_histogram('kind'));
+print('Number of areas:', regions.size(), 'detail areas:', detailRegions.size());
+print('First area:', regions.first());
 
 function yearFilter(y) {
   return ee.Filter.and(
@@ -44,12 +43,21 @@ function yearFilter(y) {
     ee.Filter.lt('inference_time_epoch_s', ee.Date.fromYMD(y + 1, 1, 1).millis().divide(1000)));
 }
 function yearImage(y) { return col.filter(yearFilter(y)).mosaic(); }
-YEARS.forEach(function (y) { print('Tiles for ' + y + ':', col.filter(yearFilter(y)).size()); });
+YEARS.forEach(function (y) {
+  print('Tiles for ' + y + ' over your areas:', col.filter(yearFilter(y)).filterBounds(regions.geometry()).size());
+});
 
 var area = ee.Image.pixelArea();
 
-// Five bands per year, in m2, m3 or building numbers (summed over each region)
-function yearBands(y) {
+function countBands(y) {
+  var im = yearImage(y);
+  return ee.Image.cat([
+    im.select('building_fractional_count').multiply(area).divide(nat.pow(2)).rename('buildings_' + y),
+    area.updateMask(im.select('building_presence').mask()).rename('covered_m2_' + y)
+  ]);
+}
+
+function detailBands(y) {
   var im = yearImage(y);
   var p = im.select('building_presence');
   var h = im.select('building_height');
@@ -65,45 +73,30 @@ function yearBands(y) {
   ]);
 }
 
-// Change between 2016 and 2023
-var p16 = yearImage(2016).select('building_presence');
-var p23 = yearImage(2023).select('building_presence');
+var Y0 = YEARS[0], Y1 = YEARS[YEARS.length - 1];
+var p0 = yearImage(Y0).select('building_presence');
+var p1 = yearImage(Y1).select('building_presence');
 var change = ee.Image.cat([
-  p23.gte(PRES).and(p16.lt(PRES)).multiply(area).rename('new_m2_2016_2023'),
-  p16.gte(PRES).and(p23.lt(PRES)).multiply(area).rename('lost_m2_2016_2023')
+  p1.gte(PRES).and(p0.lt(PRES)).multiply(area).rename('new_m2_' + Y0 + '_' + Y1),
+  p0.gte(PRES).and(p1.lt(PRES)).multiply(area).rename('lost_m2_' + Y0 + '_' + Y1)
 ]);
 
-// Building count and coverage only (grid-independent, so cheap at 100 m)
-function countBands(y) {
-  var im = yearImage(y);
-  return ee.Image.cat([
-    im.select('building_fractional_count').multiply(area).divide(nat.pow(2)).rename('buildings_' + y),
-    area.updateMask(im.select('building_presence').mask()).rename('covered_m2_' + y)
-  ]);
-}
-
-var ID = ['rid', 'kind', 'name', 'state', 'grp', 'tier'];
 function exportTable(fc, img, scale, desc) {
   var out = img.reduceRegions({collection: fc, reducer: ee.Reducer.sum(), scale: scale, tileScale: 16});
   Export.table.toDrive({
     collection: out, description: desc, folder: FOLDER, fileNamePrefix: desc,
-    fileFormat: 'CSV', selectors: ID.concat(img.bandNames().getInfo())
+    fileFormat: 'CSV', selectors: ID_FIELDS.concat(img.bandNames().getInfo())
   });
 }
 
-var districts = regions.filter(ee.Filter.eq('kind', 'district'));
-var small = regions.filter(ee.Filter.neq('kind', 'district'));
+// A. Building counts for every area, every year
+exportTable(regions, ee.Image.cat(YEARS.map(countBands)), SCALE_COUNT, 'ob_counts_' + SCALE_COUNT + 'm');
+// B. Full measures for the detail areas
+exportTable(detailRegions, ee.Image.cat(YEARS.map(detailBands)).addBands(change), SCALE_DETAIL,
+            'ob_detail_' + SCALE_DETAIL + 'm');
 
-// A. Small areas, all measures, every year, at 10 m
-exportTable(small, ee.Image.cat(YEARS.map(yearBands)).addBands(change), SCALE_S, 'ob_small_areas_10m');
-
-// B. Districts, building counts every year, at 100 m; plus the same for the small areas as a check
-var counts = ee.Image.cat(YEARS.map(countBands));
-exportTable(districts, counts, SCALE_C, 'ob_districts_buildings_100m');
-exportTable(small, counts, SCALE_C, 'ob_small_areas_buildings_100m');
-
-// Quick visual check
-Map.setCenter(77.21, 28.63, 12);
-Map.addLayer(p23.gte(PRES).selfMask(), {palette: ['red']}, 'Built 2023');
-Map.addLayer(p16.gte(PRES).selfMask(), {palette: ['yellow']}, 'Built 2016');
-Map.addLayer(regions.style({color: 'white', fillColor: '00000000', width: 1}), {}, 'Regions');
+// Quick look
+Map.centerObject(detailRegions, 9);
+Map.addLayer(p1.gte(PRES).selfMask(), {palette: ['red']}, 'Built ' + Y1);
+Map.addLayer(p0.gte(PRES).selfMask(), {palette: ['yellow']}, 'Built ' + Y0);
+Map.addLayer(regions.style({color: 'white', fillColor: '00000000', width: 1}), {}, 'Areas');
