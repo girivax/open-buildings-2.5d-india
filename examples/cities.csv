@@ -1,0 +1,7 @@
+id,group,lon,lat,shape,size_km
+Coimbatore_core,city core,76.956,11.017,circle,5
+Coimbatore_zone,city and fringe,76.956,11.017,circle,15
+Indore_core,city core,75.857,22.719,circle,5
+Indore_zone,city and fringe,75.857,22.719,circle,15
+Jaipur_box,30 km box,75.787,26.912,box,30
+Lucknow_box,30 km box,80.946,26.847,box,30
