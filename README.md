@@ -32,7 +32,7 @@ Boxes are squares in the local UTM zone, snapped to a 5 m grid.
 
 1. **Build the regions file.**
    ```
-   pip install geopandas pyproj shapely
+   pip install -r requirements.txt
    python python/build_regions.py --districts census2011_districts_with_groups.geojson \
        --sample national_sample_points_120.csv --zones city_scaled_zones_2000_2020.csv
    ```
@@ -66,3 +66,7 @@ Boxes are squares in the local UTM zone, snapped to a 5 m grid.
 - Census of India 2011, district boundaries and population
 
 NFPRC computation.
+
+## Licence
+
+The code is released under the MIT licence (see `LICENSE`). The Open Buildings data is Google's, under CC BY 4.0, and needs attribution wherever it is used.
