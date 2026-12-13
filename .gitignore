@@ -4,6 +4,8 @@
 *.prj
 *.cpg
 *.zip
+!data/*.zip
 *.tif
 *.csv
+results/
 __pycache__/
